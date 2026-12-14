@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Video</title>
+<style>
+  :root {
+    --bg: #0e1014;
+    --panel: #171a21;
+    --line: #262a33;
+    --text: #e8eaef;
+    --muted: #9aa1ad;
+    --accent: #4f8cff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  main { width: 100%; max-width: 1120px; margin: 0 auto; padding: 32px 20px 48px; flex: 1; }
+  h1 { font-size: clamp(22px, 3vw, 30px); font-weight: 600; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0 0 20px; min-height: 21px; }
+  .player {
+    position: relative;
+    background: #000;
+    border-radius: 12px;
+    overflow: hidden;
+    aspect-ratio: 16 / 9;
+    border: 1px solid var(--line);
+  }
+  video { width: 100%; height: 100%; display: block; background: #000; }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px;
+    text-align: center; padding: 24px; color: var(--muted); font-size: 15px;
+    background: #000;
+  }
+  .overlay[hidden] { display: none; }
+  .spinner {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 3px solid #333; border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 9px 14px; border-radius: 8px;
+    background: var(--panel); border: 1px solid var(--line);
+    color: var(--text); text-decoration: none; font-size: 14px; cursor: pointer;
+  }
+  .btn:hover { border-color: #3a404c; }
+  .btn.active { border-color: var(--accent); color: #fff; }
+  .btn svg { width: 16px; height: 16px; }
+  .note { color: var(--muted); font-size: 13px; }
+  .note a { color: var(--text); }
+  .parts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .parts[hidden] { display: none; }
+  .desc { margin-top: 24px; color: #c9cdd6; white-space: pre-line; max-width: 75ch; }
+  .desc:empty { display: none; }
+  footer { color: #5d6370; font-size: 12px; text-align: center; padding: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Video</h1>
+  <p class="sub" id="sub"></p>
+
+  <div class="player">
+    <video id="video" controls playsinline preload="metadata"></video>
+    <div class="overlay" id="overlay">
+      <div class="spinner" id="spinner"></div>
+      <div id="overlayText">Φόρτωση…</div>
+    </div>
+  </div>
+
+  <div class="parts" id="parts" hidden></div>
+
+  <div class="bar" id="bar" hidden>
+    <a class="btn" id="download" href="#" download>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+      <span>Λήψη</span>
+    </a>
+    <span class="note" id="resume"></span>
+  </div>
+
+  <div class="desc" id="desc"></div>
+</main>
+<footer>Αν το video δεν παίζει στον browser σας, πατήστε «Λήψη» και ανοίξτε το τοπικά.</footer>
+
+<script>
+/*
+ * Ρυθμίσεις — συνήθως δεν χρειάζεται να αλλάξει τίποτα.
+ * Στο GitHub Pages ο λογαριασμός και το repo βρίσκονται αυτόματα από τη διεύθυνση.
+ */
+const CONFIG = {
+  owner: "",          // π.χ. "stbouh-lab" (μόνο για τοπική δοκιμή)
+  repo: "",           // π.χ. "video"
+  tag: "",            // κενό = το πιο πρόσφατο release
+  title: "",          // κενό = ο τίτλος του release
+  fallbackName: "video.mp4" // χρησιμοποιείται μόνο αν δεν απαντήσει το GitHub API
+};
+
+const VIDEO_EXT = /\.(mp4|m4v|webm|mov|mkv|ogv)$/i;
+const $ = (id) => document.getElementById(id);
+const video = $("video");
+
+function detectRepo() {
+  if (CONFIG.owner && CONFIG.repo) return { owner: CONFIG.owner, repo: CONFIG.repo };
+  const host = location.hostname;
+  if (host.endsWith(".github.io")) {
+    const owner = host.replace(/\.github\.io$/, "");
+    const first = location.pathname.split("/").filter(Boolean)[0];
+    return { owner, repo: first || host };
+  }
+  return null;
+}
+
+function fmtSize(bytes) {
+  if (!bytes) return "";
+  const gb = bytes / 1024 ** 3;
+  return gb >= 1 ? gb.toFixed(2).replace(".", ",") + " GB"
+                 : (bytes / 1024 ** 2).toFixed(0) + " MB";
+}
+
+function fmtTime(s) {
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const mm = String(m).padStart(h ? 2 : 1, "0"), ss = String(sec).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function showOverlay(text, spinning) {
+  $("overlay").hidden = false;
+  $("spinner").style.display = spinning ? "" : "none";
+  $("overlayText").innerHTML = text;
+}
+function hideOverlay() { $("overlay").hidden = true; }
+
+/* --- θέση αναπαραγωγής (για να συνεχίζει από εκεί που σταμάτησε) --- */
+const store = {
+  get(k) { try { return parseFloat(localStorage.getItem(k)) || 0; } catch (e) { return 0; } },
+  set(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+
+let current = null;      // { name, url, size }
+let playlist = [];
+let retries = 0;
+let lastSave = 0;
+
+function posKey() { return current ? "pos:" + current.url : ""; }
+
+function load(asset, autoplay) {
+  current = asset;
+  retries = 0;
+  hideOverlay(); // το iPhone δεν προφορτώνει τίποτα πριν πατηθεί το play, άρα δεν κρύβουμε τα controls
+  video.src = asset.url;
+  video.load();
+  if (autoplay) video.play().catch(() => {});
+  $("download").href = asset.url;
+  $("download").querySelector("span").textContent =
+    "Λήψη" + (asset.size ? " (" + fmtSize(asset.size) + ")" : "");
+  $("bar").hidden = false;
+  $("resume").textContent = "";
+  document.querySelectorAll("#parts .btn").forEach(b =>
+    b.classList.toggle("active", b.dataset.url === asset.url));
+}
+
+video.addEventListener("loadedmetadata", () => {
+  hideOverlay();
+  const saved = store.get(posKey());
+  if (saved > 15 && video.duration && saved < video.duration - 15) {
+    video.currentTime = saved;
+    const r = $("resume");
+    r.innerHTML = "Συνέχεια από " + fmtTime(saved) + " · ";
+    const a = document.createElement("a");
+    a.href = "#"; a.textContent = "από την αρχή";
+    a.onclick = (e) => { e.preventDefault(); video.currentTime = 0; store.del(posKey()); r.textContent = ""; };
+    r.appendChild(a);
+  }
+});
+
+video.addEventListener("timeupdate", () => {
+  const now = Date.now();
+  if (now - lastSave > 5000 && video.currentTime > 0) {
+    lastSave = now;
+    store.set(posKey(), video.currentTime);
+  }
+});
+
+video.addEventListener("ended", () => {
+  store.del(posKey());
+  const i = playlist.findIndex(a => a.url === current.url);
+  if (i >= 0 && i < playlist.length - 1) load(playlist[i + 1], true);
+});
+
+// Οι σύνδεσμοι λήψης του GitHub λήγουν μετά από ~1 ώρα· αν κοπεί η ροή,
+// ξαναφορτώνουμε από την ίδια θέση.
+video.addEventListener("error", () => {
+  if (!current) return;
+  const t = video.currentTime || store.get(posKey());
+  const unsupported = video.error && video.error.code === 4 && !t;
+  if (!unsupported && retries < 3) {
+    retries++;
+    const wasPlaying = t > 0;
+    video.src = current.url;
+    video.load();
+    video.addEventListener("loadedmetadata", () => {
+      if (t) video.currentTime = t;
+      if (wasPlaying) video.play().catch(() => {});
+    }, { once: true });
+    return;
+  }
+  showOverlay(
+    "Ο browser δεν μπόρεσε να παίξει το video.<br>" +
+    "Πατήστε <b>Λήψη</b> παρακάτω για να το κατεβάσετε και να το δείτε τοπικά.", false);
+});
+
+function renderParts(list) {
+  const box = $("parts");
+  box.innerHTML = "";
+  if (list.length < 2) { box.hidden = true; return; }
+  list.forEach((a, i) => {
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.dataset.url = a.url;
+    b.textContent = "Μέρος " + (i + 1);
+    b.title = a.name;
+    b.onclick = () => load(a, true);
+    box.appendChild(b);
+  });
+  box.hidden = false;
+}
+
+async function init() {
+  const r = detectRepo();
+  if (!r) {
+    showOverlay("Συμπληρώστε owner και repo στο CONFIG του index.html για τοπική δοκιμή.", false);
+    return;
+  }
+  const base = `https://github.com/${r.owner}/${r.repo}`;
+
+  let release = null;
+  try {
+    const res = await fetch(`https://api.github.com/repos/${r.owner}/${r.repo}/releases?per_page=30`,
+      { headers: { Accept: "application/vnd.github+json" } });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const releases = await res.json();
+    release = releases.find(rel =>
+      !rel.draft &&
+      (!CONFIG.tag || rel.tag_name === CONFIG.tag) &&
+      rel.assets.some(a => VIDEO_EXT.test(a.name) || (a.content_type || "").startsWith("video/")));
+    if (!release) {
+      showOverlay("Δεν έχει ανέβει ακόμα video.<br>" +
+        `Ανεβάστε το ως αρχείο σε ένα <a href="${base}/releases/new" style="color:#fff">νέο Release</a>.`, false);
+      return;
+    }
+  } catch (e) {
+    // Το API δεν απάντησε (π.χ. όριο αιτημάτων) — δοκιμάζουμε το σταθερό όνομα αρχείου.
+    const url = `${base}/releases/latest/download/${CONFIG.fallbackName}`;
+    playlist = [{ name: CONFIG.fallbackName, url, size: 0 }];
+    load(playlist[0], false);
+    return;
+  }
+
+  const title = CONFIG.title || release.name || release.tag_name || "Video";
+  document.title = title;
+  $("title").textContent = title;
+  const date = new Date(release.published_at || release.created_at);
+  $("sub").textContent = isNaN(date) ? "" :
+    date.toLocaleDateString("el-GR", { day: "numeric", month: "long", year: "numeric" });
+  $("desc").textContent = (release.body || "").trim();
+
+  playlist = release.assets
+    .filter(a => VIDEO_EXT.test(a.name) || (a.content_type || "").startsWith("video/"))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+    .map(a => ({ name: a.name, url: a.browser_download_url, size: a.size }));
+
+  const wanted = new URLSearchParams(location.search).get("v");
+  const first = playlist.find(a => a.name === wanted) || playlist[0];
+  renderParts(playlist);
+  load(first, false);
+}
+
+init();
+</script>
+</body>
+</html>
